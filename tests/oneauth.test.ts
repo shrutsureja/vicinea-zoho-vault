@@ -44,3 +44,16 @@ test("cancellation while waiting prevents further polling and code delivery", as
     assert.equal(requests, 2);
   } finally { globalThis.fetch = original; }
 });
+
+
+test("diagnostics identify failing stage and HTTP status without logging response secrets", async () => {
+  const originalFetch = globalThis.fetch, originalInfo = console.info;
+  const logs: string[] = [];
+  console.info = (...values) => { logs.push(values.join(" ")); };
+  globalThis.fetch = async () => json({ error: "PRIVATE_RESPONSE", token: "PRIVATE_TOKEN", totp: "123456" }, 401);
+  try {
+    await assert.rejects(requestOneAuthCode({ region: "in", token: "PRIVATE_ACCESS", oneAuthId: "PRIVATE_LINK", signal: new AbortController().signal, check() {} }), /HTTP 401/);
+    assert.ok(logs.some(line => line.includes("lookup http=401")));
+    assert.ok(!logs.join("\n").match(/PRIVATE|123456/));
+  } finally { globalThis.fetch = originalFetch; console.info = originalInfo; }
+});

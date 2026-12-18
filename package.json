@@ -40,7 +40,7 @@
     {
       "name": "autoLock",
       "title": "Automatic lock timer",
-      "description": "Maximum time since unlock, not inactivity. Applies on the next unlock. Closing the command or restarting Vicinae always locks.",
+      "description": "Maximum time since unlock, not inactivity. Applies on the next unlock. Stay unlocked after closing can retain the unlock for up to 15 minutes.",
       "type": "dropdown",
       "required": false,
       "default": "5",

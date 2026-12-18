@@ -1,3 +1,4 @@
+import { diagnostic } from "./diagnostics";
 import { Action, ActionPanel, Clipboard, Color, Form, Icon, List, LocalStorage, Toast, getPreferenceValues, openExtensionPreferences, open, showToast } from "@vicinae/api";
 import { createHash } from "node:crypto";
 import { useEffect, useRef, useState } from "react";
@@ -70,32 +71,35 @@ export default function Command() {
   // Vicinae reloads the command after every window hide; rebuild the session from the keyring cache.
   async function restore() {
     const p = preferences();
-    if (!p.keepUnlocked) { await clearCached(); return; }
-    const cached = await loadCached();
-    if (!cached || !live.current) return;
-    setBusy(true);
-    let opened: VaultSession | undefined;
+    working.current = true;
     try {
-      if (p.lockOnPcLock && await readScreenLocked()) throw new Error("PC locked");
-      // The cache holds only a short-lived token: no renewal, and the session ends at its deadline.
-      opened = await loadSession(cached.token, Buffer.from(cached.key, "hex"), { durationMs: cached.deadline - Date.now(), region: region(cached.region) });
-      if (p.lockOnPcLock && await readScreenLocked()) throw new Error("PC locked");
-      if (!live.current) { opened.lock(); return; }
-      current.current?.lock(); current.current = opened;
-      pcLockEnabled.current = p.lockOnPcLock;
-      setRemaining(remainingLabel(opened.lockAt()));
-      setSession(opened); setFormId(x => x + 1);
-    } catch {
-      opened?.lock();
-      await clearCached();
-    } finally { if (live.current) setBusy(false); }
+      if (!p.keepUnlocked) { await clearCached(); return; }
+      const cached = await loadCached();
+      if (!cached || !live.current) return;
+      setBusy(true);
+      let opened: VaultSession | undefined;
+      try {
+        if (p.lockOnPcLock && await readScreenLocked()) throw new Error("PC locked");
+        // The cache holds only a short-lived token: no renewal, and the session ends at its deadline.
+        opened = await loadSession(cached.token, Buffer.from(cached.key, "hex"), { durationMs: cached.deadline - Date.now(), region: region(cached.region) });
+        if (p.lockOnPcLock && await readScreenLocked()) throw new Error("PC locked");
+        if (!live.current || Date.now() >= cached.deadline) { opened.lock(); return; }
+        current.current?.lock(); current.current = opened;
+        pcLockEnabled.current = p.lockOnPcLock;
+        setRemaining(remainingLabel(opened.lockAt()));
+        setSession(opened); setFormId(x => x + 1);
+      } catch {
+        opened?.lock();
+        await clearCached();
+      } finally { if (live.current) setBusy(false); }
+    } finally { working.current = false; }
   }
 
   useEffect(() => {
     live.current = true;
     LocalStorage.getItem<string>(CONNECTION).then(value => {
       if (live.current) setSaved(value ?? null);
-      if (value) return restore();
+      if (value && live.current) return restore();
     }).catch(() => {
       if (live.current) { setError("Could not read the local encrypted connection."); setSaved(null); }
     });
@@ -147,14 +151,19 @@ export default function Command() {
       }
       if (p.lockOnPcLock && await readScreenLocked()) throw new Error("Your PC locked during unlock. Try again after unlocking your PC.");
       if (!live.current) { opened.lock(); return; }
+      if (p.keepUnlocked) {
+        const cached = await storeCached({ key: opened.snapshotKey(), token: accessToken, region: opened.region, deadline: opened.lockAt() }, { watchLock: p.lockOnPcLock });
+        if (!cached && live.current) await showToast({ style: Toast.Style.Failure, title: "Stay unlocked is unavailable", message: "Check secret-tool and your desktop keyring. Closing this window will require unlocking again." });
+      } else await clearCached();
+      if (!live.current || !opened.isOpen()) { opened.lock(); await clearCached(); return; }
+      if (p.lockOnPcLock && await readScreenLocked()) { await clearCached(); throw new Error("Your PC locked during unlock."); }
       current.current?.lock(); current.current = opened;
       pcLockEnabled.current = p.lockOnPcLock;
-      if (p.keepUnlocked) void storeCached({ key: opened.snapshotKey(), token: accessToken, region: opened.region, deadline: opened.lockAt() }, { watchLock: p.lockOnPcLock });
-      else void clearCached();
       setRemaining(remainingLabel(opened.lockAt()));
       setSaved(encrypted ?? null); setReconnect(false); setSession(opened);
       setFormId(x => x + 1);
     } catch (err) {
+      await clearCached();
       opened?.lock();
       if (live.current) setError(err instanceof Error ? err.message : "Could not unlock the vault.");
     } finally {
@@ -164,6 +173,7 @@ export default function Command() {
   }
 
   async function copy(id: string, field: CopyField) {
+    if (field === "totp") diagnostic("[zoho-vault] verification-code action requested");
     if (working.current) return;
     const active = current.current;
     if (!active?.isOpen()) { lock(); return; }
@@ -181,6 +191,7 @@ export default function Command() {
       if (copyTimer.current) clearTimeout(copyTimer.current);
       await Clipboard.copy(value, { concealed: true });
       clipboardHash.current = hash(value);
+      if (field === "totp") diagnostic("[zoho-vault] verification-code clipboard-written");
       if (!live.current || !active.isOpen() || current.current !== active || generation !== copyGeneration.current || (otp?.expiresAt !== undefined && Date.now() >= otp.expiresAt)) {
         await clearOwnedClipboard(); return;
       }
@@ -191,6 +202,7 @@ export default function Command() {
         : `Clipboard clears in ${Math.ceil(clearMs / 1000)}s while this command is open.`;
       await showToast({ style: Toast.Style.Success, title, message });
     } catch (err) {
+      if (field === "totp") diagnostic("[zoho-vault] verification-code action failed");
       if (live.current && field === "totp" && err instanceof Error && /not available to this OAuth client/.test(err.message)) setOneAuthBlocked(true);
       if (live.current) await showToast({ style: Toast.Style.Failure, title: "Could not copy", message: err instanceof Error ? err.message : "Unlock and try again." });
     } finally { working.current = false; if (live.current) { setBusy(false); setWaitingFor(""); } }

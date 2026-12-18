@@ -137,5 +137,6 @@ test("keyring cache accepts only a complete, unexpired, capped session", async (
   assert.equal(parseCached(JSON.stringify({ ...good, key: "zz" }), 1_000), undefined);
   assert.equal(parseCached(JSON.stringify({ ...good, token: "" }), 1_000), undefined);
   assert.equal(parseCached(JSON.stringify({ ...good, v: 1, credentials: {} }), 1_000), undefined);
+  assert.equal(parseCached(JSON.stringify({ ...good, region: "invalid" }), 1_000), undefined);
   assert.equal(parseCached("not json", 1_000), undefined);
 });

@@ -41,6 +41,8 @@ async function loadCommand() {
     entryPoints: ["src/search-vault.tsx"], bundle: true, write: false, platform: "node", format: "cjs", jsx: "automatic",
     external: ["react", "react/jsx-runtime"],
     plugins: [{ name: "native-bridge-test", setup(builder) {
+      builder.onResolve({ filter: /^\.\/keyring$/ }, () => ({ path: "keyring", namespace: "keyring-test" }));
+      builder.onLoad({ filter: /.*/, namespace: "keyring-test" }, () => ({ contents: "export const loadCached = async () => undefined; export const clearCached = async () => {}; export const storeCached = async () => globalThis.__cacheWrite ? globalThis.__cacheWrite() : true;", loader: "js" }));
       builder.onResolve({ filter: /^@vicinae\/api$/ }, () => ({ path: "api", namespace: "native-test" }));
       builder.onLoad({ filter: /.*/, namespace: "native-test" }, () => ({ contents: apiStub, loader: "js" }));
     } }],
@@ -51,7 +53,7 @@ async function loadCommand() {
   return command;
 }
 
-const bridge = globalThis as typeof globalThis & { __vaultFormSaved?: string; __vaultOpened?: string; __vaultCopied?: string; IS_REACT_ACT_ENVIRONMENT?: boolean };
+const bridge = globalThis as typeof globalThis & { __cacheWrite?: () => Promise<boolean>; __vaultFormSaved?: string; __vaultOpened?: string; __vaultCopied?: string; IS_REACT_ACT_ENVIRONMENT?: boolean };
 bridge.IS_REACT_ACT_ENVIRONMENT = true;
 
 async function render(saved?: string) {
@@ -147,7 +149,18 @@ test("Enter copies the password from search; details show inline, masked, and lo
   try {
     const saved = await sealCredentials({ clientId: "synthetic", clientSecret: "synthetic", refreshToken: "synthetic", region: "in" }, master);
     renderer = await render(saved);
-    await act(async () => { await renderer!.root.findByType("native-submit").props.onSubmit(nativeValues(renderer!, { master })); });
+    let finishCache!: (value: boolean) => void;
+    let cacheStarted!: () => void;
+    const started = new Promise<void>(resolve => { cacheStarted = resolve; });
+    bridge.__cacheWrite = () => { cacheStarted(); return new Promise(resolve => { finishCache = resolve; }); };
+    let submission!: Promise<void>;
+    await act(async () => {
+      submission = renderer!.root.findByType("native-submit").props.onSubmit(nativeValues(renderer!, { master }));
+      await started;
+    });
+    assert.equal(renderer.root.findAllByType("native-list").length, 0, "Unlock waits for durable cache write before showing logins");
+    await act(async () => { finishCache(true); await submission; });
+    delete bridge.__cacheWrite;
     const list = () => renderer!.root.findByType("native-list");
     assert.match(list().props.navigationTitle, /1 entries · locks in 5 min/);
     assert.equal(list().props.isShowingDetail, true);
@@ -174,6 +187,6 @@ test("Enter copies the password from search; details show inline, masked, and lo
     assert.equal(renderer.root.findAllByType("native-password").length, 1);
   } finally {
     if (renderer) await act(async () => renderer!.unmount());
-    globalThis.fetch = original; delete bridge.__vaultFormSaved; delete bridge.__vaultCopied; delete bridge.__vaultOpened;
+    globalThis.fetch = original; delete bridge.__vaultFormSaved; delete bridge.__vaultCopied; delete bridge.__vaultOpened; delete bridge.__cacheWrite;
   }
 });

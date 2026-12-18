@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import type { Region } from "./settings";
+import { REGIONS, type Region } from "./settings";
 
 // Vicinae unloads a command every time its window hides, so an in-memory unlock cannot
 // survive. While the unlock timer runs, the field key and the short-lived Zoho access token
@@ -16,7 +16,7 @@ export interface CachedSession { v: 2; key: string; token: string; region: Regio
 export function parseCached(raw: string, now = Date.now()): CachedSession | undefined {
   try {
     const value = JSON.parse(raw) as Partial<CachedSession>;
-    if (value.v !== 2 || typeof value.token !== "string" || !value.token || typeof value.region !== "string" || typeof value.key !== "string" || !/^[0-9a-f]{64}$/.test(value.key)) return undefined;
+    if (value.v !== 2 || typeof value.token !== "string" || !value.token || typeof value.region !== "string" || !Object.hasOwn(REGIONS, value.region) || typeof value.key !== "string" || !/^[0-9a-f]{64}$/.test(value.key)) return undefined;
     if (typeof value.deadline !== "number" || !Number.isFinite(value.deadline) || value.deadline <= now || value.deadline > now + CACHE_MAX_MS) return undefined;
     return value as CachedSession;
   } catch { return undefined; }
